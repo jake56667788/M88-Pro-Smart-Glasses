@@ -96,3 +96,11 @@ Chip is almost certainly BK7258. Community tools exist
 wiring (soldering to board test points), and no existing open firmware
 supports a device this complex (camera + BLE + display). High risk of
 permanently bricking the device with no backup path. Not attempted.
+
+## Official Companion APK Release
+
+- **Release:** [Official Glasses Companion APK (wheat.pro 2.0.20)](https://github.com/jake56667788/M88-Pro-Smart-Glasses/releases/tag/wheat.pro-2.0.20)
+- **Asset:** [`wheat.pro-2.0.20-gp-split-apks.zip`](https://github.com/jake56667788/M88-Pro-Smart-Glasses/releases/download/wheat.pro-2.0.20/wheat.pro-2.0.20-gp-split-apks.zip) (~147.7 MB)
+- **SHA-256:** `a3701d18bdb6b0557c313b33ba61320450c8673e41ae8a8300bf32f1849cd0a6`
+
+This is the official companion APK for the M88 Pro smart glasses, not something made or built in this repository. It is hosted here so an AI (like Claude) can download and inspect it, and so users without Google Play can still download it.
