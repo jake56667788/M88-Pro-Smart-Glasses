@@ -18,10 +18,13 @@ v2.0.20-gp) and verified against a real M88 Pro unit over BLE from a PC
 - Service `000057ff-...`
   - `000033f5-...` — write (secondary)
   - `000033f6-...` — notify (secondary)
-- Service `0000fef5-...` — advertised service, likely firmware/OTA. **Never
-  write to this.**
-- Service `0000fa00-...` (`ea01/ea02/ea05/ea06`) — present but not the
-  primary channel.
+- Service `0000fef5-...` — advertised service, confirmed by bundled library
+  strings to be Dialog Semiconductor's standard **SUOTA** BLE firmware-update
+  protocol. **Never write to this.**
+- Service `0000fa00-...` (`ea01`/`ea02`) — confirmed this session: these are
+  the real "boarding" characteristics used to open the camera's TCP/UDP video
+  service ports (see Live Video below), not a dead channel as previously
+  noted.
 
 This is the embedded `com.sxr.sdk.ble.keepfit` SDK's channel, not the
 wheat-pro app's own `BlueConstant` UUIDs (`aa12/aa13/aa14/aa15`) — those
@@ -51,9 +54,30 @@ Hotspot SSID pattern: `M88 Pro-<last 4 hex of MAC>`, Wi-Fi join password
 
 ## Wi-Fi hotspot services
 
-- FTP on port 21 — **only** open port (confirmed via full 1–10000 scan)
-  - login: `bk7258` / `123456` (same as the Wi-Fi password)
-  - root dir contains one folder: `photo`
+- FTP on port 21 — login `bk7258` / `123456` (same as the Wi-Fi password),
+  root dir contains one folder: `photo`
+- TCP 7100/7140/7150 and UDP 7170/7180 — camera video service (see below).
+  Closed by default; only opens after a BLE boarding command. Full port scan
+  (1–10000) confirmed nothing else is listening.
+
+## Live video (new this session)
+
+The BK7258 runs Beken's own "doorbell" media service (`bk_avdk`). Once the
+Wi-Fi hotspot is open (above), writing a 4-byte "boarding" command to
+`0000ea02-...` (`04 00 00 00` for TCP) opens the video service ports. A pure
+Python client (BLE via `bleak` + raw TCP sockets, no vendor SDK required)
+then:
+
+1. Connects to `192.168.48.1:7100` (command) and `:7150` (image)
+2. Sends a `SET_CAMERA_TURN_ON` command over the 16-byte-header transport
+   protocol (`0xF0D5` magic, optional CRC8)
+3. Reassembles H.264 NAL units from the image stream, reinjecting cached
+   SPS/PPS before IDR frames to survive packet loss
+4. Pipes the raw H.264 stream live into `ffplay`
+
+Resolution is capped at 640×480 on this firmware regardless of what's
+requested in the camera-on command — that's the hardware's real ceiling,
+not a client-side limit.
 
 ## Full command table (from the embedded SDK's dispatch method)
 
@@ -78,24 +102,68 @@ fetch. None of it is a hidden shell or admin interface.
 - No SSH, telnet, or shell access anywhere — Apache Commons Net's
   `TelnetClient` class is bundled but never instantiated/called in app
   code.
-- AndroidManifest.xml exposes only ordinary app components, no debug/admin
-  interface.
-- Port 21 (FTP) is the only open port on the hotspot.
+- AndroidManifest.xml exposes only ordinary app components (plus three
+  `android:exported="true"` OTA activities — `JianYunOtaActivity`,
+  `DhOtaActivity`, `DhTOtaActivity` — none usable, see below), no
+  debug/admin interface.
+- Port 21 (FTP) is the only always-open port on the hotspot; video ports
+  only open on explicit BLE request.
 - No hardcoded API keys, tokens, or secrets found in the decompiled
   strings.
 
 ## Scripts
 
 - `glasses.py` — connect, read battery, open Wi-Fi hotspot
+- `video.py` — live camera streaming (BLE boarding + TCP video, piped to
+  `ffplay`)
 - FTP photo pull — login, `cwd("photo")`, download everything via `ftplib`
 
-## Firmware/OS replacement — not pursued
+## Firmware/OS replacement — investigated in depth, not pursued
 
-Chip is almost certainly BK7258. Community tools exist
-(`BK7231GUIFlashTool`, `bk7231tools`, `ltchiptool`) but all require UART
-wiring (soldering to board test points), and no existing open firmware
-supports a device this complex (camera + BLE + display). High risk of
-permanently bricking the device with no backup path. Not attempted.
+Four separate OTA mechanisms bundled in the app were traced and ruled out
+for this specific device via cross-dex-file string-pool analysis (a method
+name only reachable if it exists in a dex file the calling code can also
+reference):
+
+1. **keepfit SDK file-OTA** — bundled but never called by any reachable
+   app-layer code path.
+2. **JieLi OTA** (`com.jieli.jl_bt_ota`) — for a second BT chip this device
+   doesn't have (confirmed via MAC cross-check: classic-BT and BLE report
+   the same MAC, meaning one radio).
+3. **Bluetrum fota** (`Lcom/bluetrum/fota/OtaManager`) — bundled SDK string,
+   never referenced by app-layer code.
+4. **Wi-Fi TCP OTA** (`DhOtaActivity`/`DhTOtaActivity`, launchable via
+   `adb am start` since they're exported) — fully reverse-engineered
+   (hardcoded target `192.168.169.1:5007`, handshake byte `0xA0`, etc.) but
+   targets a different "T-series" product bundled in the same APK; its BLE
+   trigger command writes to GATT characteristics (`aa12`–`aa15` family)
+   that don't exist on this hardware — structurally incompatible, not just
+   the wrong product code.
+
+**SUOTA** itself (service `0000fef5`) is real, standard, and has a working
+app client — but no firmware package has ever been published for this
+device's backend registration (`equipmentCode 00390043`). The one firmware
+file that does exist publicly (`V189.bin`) is for a confirmed different
+product code (`0039000B`) — separate backend registration, not a batch
+variant.
+
+Beken's own official SDK (`bk_aidk`/`bk_avdk`, github.com/bekencorp) is real
+and semi-open. The bootloader ships as a closed, pre-compiled blob never
+touched by OTA — only the app partition is replaceable, and validation is
+CRC32 integrity-only, not a cryptographic signature. So pushing a
+self-built app image is possible in principle. In practice: this board has
+no UART-accessible console, no published schematic/pinout beyond partial
+community teardown photos, and — critically — no bootloader-level fallback
+slot confirmed (consumer single-slot bootloaders have no A/B recovery), so
+a first flash that corrupts the BLE stack bricks the device permanently
+with zero recovery path reachable on the sealed board. Community flash
+tools (`BK7231GUIFlashTool`, `bk7231tools`, `ltchiptool`) all assume UART
+wiring for exactly this reason. Not attempted — the risk is total,
+irreversible loss of the device for a first flash with no eject seat.
+
+Physical UART access (BK7258 pins 41/42 = DL_UART0 RX/TX per datasheet
+DS-BK7258-E13) is the only route that changes this calculus, and it
+requires opening the frame and soldering to test pads.
 
 ## Official Companion APK Release
 
@@ -104,3 +172,5 @@ permanently bricking the device with no backup path. Not attempted.
 - **SHA-256:** `a3701d18bdb6b0557c313b33ba61320450c8673e41ae8a8300bf32f1849cd0a6`
 
 This is the official companion APK for the M88 Pro smart glasses, not something made or built in this repository. It is hosted here so an AI (like Claude) can download and inspect it, and so users without Google Play can still download it.
+
+Credit: [mur1ll0/m88-suite](https://github.com/mur1ll0/m88-suite) for independently reverse-engineering and documenting much of the video/boarding protocol used here.
